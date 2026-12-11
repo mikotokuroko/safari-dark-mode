@@ -1,5 +1,6 @@
 const DARK_ATTRIBUTE_VALUES = new Set(['dark', 'night', 'black']);
 const THEME_ATTRIBUTES = ['data-theme', 'data-color-mode', 'data-bs-theme', 'theme', 'color-mode'];
+const HEAD_THEME_ELEMENTS = 'style, link, base, meta[name="color-scheme"]';
 
 export interface DetectorHint {
   readonly target: string;
@@ -9,7 +10,9 @@ export interface DetectorHint {
 }
 
 function parseRgb(color: string): readonly [number, number, number, number] | undefined {
-  const match = color.match(/^rgba?\(\s*(\d+(?:\.\d+)?)\D+(\d+(?:\.\d+)?)\D+(\d+(?:\.\d+)?)(?:\D+(\d*(?:\.\d+)?))?\s*\)$/i);
+  const match = color.match(
+    /^rgba?\(\s*(\d+(?:\.\d+)?)\D+(\d+(?:\.\d+)?)\D+(\d+(?:\.\d+)?)(?:\D+(\d*(?:\.\d+)?))?\s*\)$/i,
+  );
   if (match === null) {
     return undefined;
   }
@@ -24,14 +27,19 @@ function lightness(color: readonly [number, number, number, number]): number {
   return 0.2126 * (linear[0] ?? 0) + 0.7152 * (linear[1] ?? 0) + 0.0722 * (linear[2] ?? 0);
 }
 
-function explicitDarkSignal(documentValue: Document): boolean {
+function explicitDarkSignal(documentValue: Document, systemDark?: boolean): boolean {
   const meta = documentValue.querySelector<HTMLMetaElement>('meta[name="color-scheme"]');
   const content = meta?.content.toLowerCase().trim() ?? '';
-  if (content === 'dark' || (content.includes('dark') && matchMedia('(prefers-color-scheme: dark)').matches)) {
+  if (
+    content === 'dark' ||
+    (content.includes('dark') && (systemDark ?? matchMedia('(prefers-color-scheme: dark)').matches))
+  ) {
     return true;
   }
   for (const element of [documentValue.documentElement, documentValue.body]) {
-    if ([...element.classList].some((name) => /^(dark|dark-mode|dark-theme|theme-dark|night)$/.test(name.toLowerCase()))) {
+    if (
+      [...element.classList].some((name) => /^(dark|dark-mode|dark-theme|theme-dark|night)$/.test(name.toLowerCase()))
+    ) {
       return true;
     }
     for (const attribute of THEME_ATTRIBUTES) {
@@ -41,16 +49,20 @@ function explicitDarkSignal(documentValue: Document): boolean {
       }
     }
   }
+  return false;
+}
+
+function computedDarkSignal(documentValue: Document): boolean {
   const rootStyle = getComputedStyle(documentValue.documentElement);
   const preloadActive = documentValue.querySelector('[data-safari-dark-mode="preload"]') !== null;
   return (!preloadActive && rootStyle.colorScheme === 'dark') || rootStyle.filter.includes('invert(1)');
 }
 
-function hintMatches(documentValue: Document, hint: DetectorHint): boolean | undefined {
+function hintMatches(documentValue: Document, hint: DetectorHint, systemDark?: boolean): boolean | undefined {
   if (hint.noDarkTheme) {
     return false;
   }
-  if (hint.systemTheme && matchMedia('(prefers-color-scheme: dark)').matches) {
+  if (hint.systemTheme && (systemDark ?? matchMedia('(prefers-color-scheme: dark)').matches)) {
     return true;
   }
   const target = documentValue.querySelector(hint.target);
@@ -64,8 +76,7 @@ function withExtensionStylesDisabled<T>(documentValue: Document, task: () => T):
   const elementSheets = Array.from(elements)
     .map((element) => element.sheet)
     .filter((sheet): sheet is CSSStyleSheet => sheet !== null);
-  const adoptedStyleSheets = (documentValue as {adoptedStyleSheets?: CSSStyleSheet[]})
-    .adoptedStyleSheets;
+  const adoptedStyleSheets = (documentValue as {adoptedStyleSheets?: CSSStyleSheet[]}).adoptedStyleSheets;
   const adoptedSheets = Array.from(adoptedStyleSheets ?? []).filter((sheet) => {
     try {
       const rule = sheet.cssRules.item(0);
@@ -76,11 +87,15 @@ function withExtensionStylesDisabled<T>(documentValue: Document, task: () => T):
   });
   const sheets = [...new Set([...elementSheets, ...adoptedSheets])];
   const states = sheets.map((sheet) => sheet.disabled);
-  sheets.forEach((sheet) => { sheet.disabled = true; });
+  sheets.forEach((sheet) => {
+    sheet.disabled = true;
+  });
   try {
     return task();
   } finally {
-    sheets.forEach((sheet, index) => { sheet.disabled = states[index] ?? false; });
+    sheets.forEach((sheet, index) => {
+      sheet.disabled = states[index] ?? false;
+    });
   }
 }
 
@@ -95,10 +110,7 @@ function getVisibleSamples(documentValue: Document): readonly Element[] {
   const samples = new Set<Element>();
   for (let row = 0; row < rows; row += 1) {
     for (let column = 0; column < columns; column += 1) {
-      const element = documentValue.elementFromPoint(
-        ((column + 0.5) * width) / columns,
-        ((row + 0.5) * height) / rows,
-      );
+      const element = documentValue.elementFromPoint(((column + 0.5) * width) / columns, ((row + 0.5) * height) / rows);
       if (element !== null && element.tagName !== 'IMG') {
         samples.add(element);
       }
@@ -117,10 +129,11 @@ function detectFromVisibleColors(documentValue: Document): boolean {
     const background = parseRgb(style.backgroundColor);
     const foreground = parseRgb(style.color);
     if (background !== undefined && background[3] >= 0.5) {
-      if (lightness(background) > 0.55) {
+      const backgroundLightness = lightness(background);
+      if (backgroundLightness > 0.55) {
         return false;
       }
-      if (foreground !== undefined && lightness(background) < 0.25 && lightness(foreground) > 0.35) {
+      if (foreground !== undefined && backgroundLightness < 0.25 && lightness(foreground) > 0.35) {
         darkSamples += 1;
       }
     } else if (foreground !== undefined) {
@@ -133,15 +146,20 @@ function detectFromVisibleColors(documentValue: Document): boolean {
   return darkSamples > 0;
 }
 
-export function detectNativeDark(documentValue: Document, hint?: DetectorHint): boolean {
+export function detectNativeDark(documentValue: Document, hint?: DetectorHint, systemDark?: boolean): boolean {
   if (hint !== undefined) {
-    const result = hintMatches(documentValue, hint);
+    const result = hintMatches(documentValue, hint, systemDark);
     if (result !== undefined) {
       return result;
     }
   }
-  return withExtensionStylesDisabled(documentValue, () =>
-    explicitDarkSignal(documentValue) || detectFromVisibleColors(documentValue));
+  if (explicitDarkSignal(documentValue, systemDark)) {
+    return true;
+  }
+  return withExtensionStylesDisabled(
+    documentValue,
+    () => computedDarkSignal(documentValue) || detectFromVisibleColors(documentValue),
+  );
 }
 
 export function observeThemeChanges(documentValue: Document, callback: () => void): MutationObserver {
@@ -152,16 +170,31 @@ export function observeThemeChanges(documentValue: Document, callback: () => voi
   let observedBody: HTMLElement | null = null;
   let observedHead: HTMLHeadElement | null = null;
 
+  const isThemeNode = (node: Node): boolean =>
+    node instanceof Element && (node.matches(HEAD_THEME_ELEMENTS) || node.querySelector(HEAD_THEME_ELEMENTS) !== null);
+
   const observer = new MutationObserver((mutations) => {
     attachSecondaryTargets();
     const relevant = mutations.some((mutation) => {
       if (isExtensionOwned(mutation.target)) {
         return false;
       }
+      const target = mutation.target;
+      const inHead = observedHead?.contains(target) === true;
       if (mutation.type === 'attributes') {
+        return (
+          !inHead ||
+          (target instanceof Element &&
+            (target.matches(HEAD_THEME_ELEMENTS) ||
+              (target.tagName === 'META' && mutation.attributeName === 'name' && mutation.oldValue === 'color-scheme')))
+        );
+      }
+      if (inHead && target instanceof Element && target.matches('style')) {
         return true;
       }
-      return [...mutation.addedNodes, ...mutation.removedNodes].some((node) => !isExtensionOwned(node));
+      return [...mutation.addedNodes, ...mutation.removedNodes].some(
+        (node) => !isExtensionOwned(node) && (!inHead || isThemeNode(node)),
+      );
     });
     if (relevant) {
       callback();
@@ -184,7 +217,8 @@ export function observeThemeChanges(documentValue: Document, callback: () => voi
         childList: true,
         subtree: true,
         attributes: true,
-        attributeFilter: ['content'],
+        attributeOldValue: true,
+        attributeFilter: ['content', 'name', 'href', 'rel', 'media', 'disabled'],
       });
     }
   };

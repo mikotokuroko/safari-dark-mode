@@ -1,11 +1,11 @@
 /**
- * Parses a Dark Reader `.config` file into an indexed structure for O(1) exact-host
- * lookup at runtime without shipping or parsing raw config text in the bundle.
+ * Indexes host patterns by block ID. The content script only decodes blocks it uses.
  */
 export function compileConfigText(text) {
   const exact = Object.create(null);
-  const wildcards = [];
+  const wildcards = Object.create(null);
   const global = [];
+  const blocks = [];
 
   for (const section of text.replace(/\r\n/g, '\n').split(/\n={16,}\n/g)) {
     const lines = section.trim().split('\n');
@@ -39,18 +39,19 @@ export function compileConfigText(text) {
     if (patterns.length === 0) {
       continue;
     }
-    const block = {patterns, commands};
+    const blockId = blocks.length;
+    blocks.push(JSON.stringify(commands));
     for (const rawPattern of patterns) {
       const clean = rawPattern.replace(/^\^/, '').replace(/\/$/, '').toLowerCase();
       if (clean === '*') {
-        global.push(block);
+        global.push(blockId);
       } else if (clean.startsWith('*.')) {
-        wildcards.push({suffix: clean.slice(2), block});
+        (wildcards[clean.slice(2)] ??= []).push(blockId);
       } else if (clean !== '') {
-        (exact[clean] ??= []).push(block);
+        (exact[clean] ??= []).push(blockId);
       }
     }
   }
 
-  return {exact, wildcards, global};
+  return {exact, wildcards, global, blocks};
 }

@@ -1,14 +1,7 @@
 declare module '*.config' {
-  interface ConfigBlock {
-    readonly patterns: readonly string[];
-    readonly commands: Readonly<Record<string, string>>;
-  }
-  interface CompiledConfig {
-    readonly exact: Readonly<Record<string, readonly ConfigBlock[]>>;
-    readonly wildcards: readonly {readonly suffix: string; readonly block: ConfigBlock}[];
-    readonly global: readonly ConfigBlock[];
-  }
-  const contents: string | CompiledConfig;
+  // An inline type import keeps this declaration ambient.
+  // eslint-disable-next-line @typescript-eslint/consistent-type-imports
+  const contents: import('../scripts/config-compiler.mjs').CompiledConfig;
   export default contents;
 }
 

@@ -4,6 +4,9 @@ import {getDynamicThemeFix} from './upstream-config';
 import {sendRuntimeMessage} from '../shared/webextension';
 
 function decodeBase64(value: string): Uint8Array<ArrayBuffer> {
+  if (typeof Uint8Array.fromBase64 === 'function') {
+    return Uint8Array.fromBase64(value);
+  }
   const binary = atob(value);
   const bytes = new Uint8Array(binary.length);
   for (let index = 0; index < binary.length; index += 1) {
@@ -34,12 +37,15 @@ export function enableEngine(settings: SettingsV1, url: string): void {
   if (activeTheme === key) {
     return;
   }
-  enable({
-    mode: 1,
-    brightness: settings.brightness,
-    contrast: settings.contrast,
-    sepia: settings.sepia,
-  }, getDynamicThemeFix(url));
+  enable(
+    {
+      mode: 1,
+      brightness: settings.brightness,
+      contrast: settings.contrast,
+      sepia: settings.sepia,
+    },
+    getDynamicThemeFix(url),
+  );
   activeTheme = key;
 }
 

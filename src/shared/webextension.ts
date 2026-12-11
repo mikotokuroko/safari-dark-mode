@@ -16,9 +16,13 @@ export function sendRuntimeMessage<T>(message: unknown): Promise<T> {
   });
 }
 
-export function sendTabMessage<T>(tabId: number, message: unknown): Promise<T> {
+export function sendTabMessage<T>(
+  tabId: number,
+  message: unknown,
+  options?: chrome.tabs.MessageSendOptions,
+): Promise<T> {
   return new Promise((resolve, reject) => {
-    chrome.tabs.sendMessage(tabId, message, (response: T): void => {
+    chrome.tabs.sendMessage(tabId, message, options ?? {}, (response: T): void => {
       const error = lastError();
       if (error === undefined) {
         resolve(response);
