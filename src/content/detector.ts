@@ -5,6 +5,7 @@ const HEAD_THEME_ELEMENTS = 'style, link, base, meta[name="color-scheme"]';
 export interface DetectorHint {
   readonly target: string;
   readonly match: readonly string[];
+  readonly matchLight?: readonly string[];
   readonly noDarkTheme: boolean;
   readonly systemTheme: boolean;
 }
@@ -66,7 +67,20 @@ function hintMatches(documentValue: Document, hint: DetectorHint, systemDark?: b
     return true;
   }
   const target = documentValue.querySelector(hint.target);
-  return target !== null && hint.match.some((selector) => target.matches(selector)) ? true : undefined;
+  if (target === null) {
+    return undefined;
+  }
+  if (hint.match.some((selector) => target.matches(selector))) {
+    return true;
+  }
+  if (
+    hint.matchLight?.some((selector) => target.matches(selector)) &&
+    !documentValue.documentElement.hasAttribute('style') &&
+    !documentValue.body.hasAttribute('style')
+  ) {
+    return explicitDarkSignal(documentValue, systemDark);
+  }
+  return undefined;
 }
 
 function withExtensionStylesDisabled<T>(documentValue: Document, task: () => T): T {

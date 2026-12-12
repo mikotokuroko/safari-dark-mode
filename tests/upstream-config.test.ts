@@ -27,4 +27,14 @@ describe('compiled upstream configuration', () => {
     expect(getDetectorHint('https://export.arxiv.org/')).toEqual(hint);
     expect(getDetectorHint('https://notarxiv.org/')).toBeUndefined();
   });
+
+  it('adds Wikimedia’s light preference only to the matching upstream skin hint', () => {
+    expect(getDetectorHint('https://en.wikipedia.org/wiki/WebKit')).toMatchObject({
+      target: 'html',
+      match: ['.skin-theme-clientpref-night'],
+      matchLight: ['.skin-theme-clientpref-day'],
+    });
+    expect(getDetectorHint('https://export.arxiv.org/')?.matchLight).toBeUndefined();
+    expect(getDetectorHint('https://notwikipedia.org/')).toBeUndefined();
+  });
 });

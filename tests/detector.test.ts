@@ -6,9 +6,11 @@ beforeEach(() => {
   document.documentElement.className = '';
   document.documentElement.removeAttribute('style');
   document.documentElement.removeAttribute('data-theme');
+  document.documentElement.removeAttribute('data-mode');
   document.head.innerHTML = '';
   document.body.innerHTML = '';
   document.body.removeAttribute('style');
+  document.body.removeAttribute('data-theme');
   Object.defineProperty(document, 'elementFromPoint', {configurable: true, value: undefined});
   Object.defineProperty(globalThis, 'matchMedia', {
     configurable: true,
@@ -17,6 +19,14 @@ beforeEach(() => {
 });
 
 describe('native-theme detector', () => {
+  const mediaWikiHint = {
+    target: 'html',
+    match: ['.skin-theme-clientpref-night'],
+    matchLight: ['.skin-theme-clientpref-day'],
+    noDarkTheme: false,
+    systemTheme: false,
+  };
+
   it('recognizes color-scheme metadata', () => {
     document.head.innerHTML = '<meta name="color-scheme" content="dark light">';
     expect(detectNativeDark(document)).toBe(true);
@@ -52,6 +62,33 @@ describe('native-theme detector', () => {
     ).toBe(true);
     document.documentElement.className = 'dark';
     expect(detectNativeDark(document, {target: 'html', match: [], noDarkTheme: true, systemTheme: false})).toBe(false);
+  });
+
+  it('uses a matching light preference without reading computed styles', () => {
+    document.documentElement.className = 'skin-theme-clientpref-day';
+    const readStyle = vi.spyOn(globalThis, 'getComputedStyle');
+
+    expect(detectNativeDark(document, mediaWikiHint, true)).toBe(false);
+    expect(readStyle).not.toHaveBeenCalled();
+  });
+
+  it('honors explicit dark signals and inline theme overrides over a light preference', () => {
+    document.documentElement.className = 'skin-theme-clientpref-day';
+    document.body.dataset.theme = 'dark';
+    expect(detectNativeDark(document, mediaWikiHint, true)).toBe(true);
+
+    delete document.body.dataset.theme;
+    document.documentElement.style.colorScheme = 'dark';
+    expect(detectNativeDark(document, mediaWikiHint, true)).toBe(true);
+  });
+
+  it('honors the night preference and falls back to CSS for unrecognized preferences', () => {
+    document.documentElement.className = 'skin-theme-clientpref-night';
+    expect(detectNativeDark(document, mediaWikiHint, true)).toBe(true);
+
+    document.documentElement.className = 'skin-theme-clientpref-os';
+    document.head.innerHTML = '<style>html { color-scheme: dark; }</style>';
+    expect(detectNativeDark(document, mediaWikiHint, true)).toBe(true);
   });
 
   it('samples dark backgrounds with light foregrounds', () => {

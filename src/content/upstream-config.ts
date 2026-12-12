@@ -58,9 +58,14 @@ export function getDetectorHint(url: string): DetectorHint | undefined {
       continue;
     }
     const commands = readCommands(detectorHints, id);
+    const target = commands.TARGET ?? 'html';
+    const match = lines(commands.MATCH);
+    // Wikimedia's day preference is the light counterpart of the upstream night hint.
+    const hasWikimediaPreference = target === 'html' && match.includes('.skin-theme-clientpref-night');
     return {
-      target: commands.TARGET ?? 'html',
-      match: lines(commands.MATCH),
+      target,
+      match,
+      ...(hasWikimediaPreference ? {matchLight: ['.skin-theme-clientpref-day']} : {}),
       noDarkTheme: 'NO DARK THEME' in commands,
       systemTheme: 'SYSTEM THEME' in commands,
     };
