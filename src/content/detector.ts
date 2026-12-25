@@ -1,5 +1,17 @@
 const DARK_ATTRIBUTE_VALUES = new Set(['dark', 'night', 'black']);
-const THEME_ATTRIBUTES = ['data-theme', 'data-color-mode', 'data-bs-theme', 'theme', 'color-mode'];
+const THEME_ATTRIBUTES = [
+  'dark',
+  'data-theme',
+  'data-color-mode',
+  'data-color-scheme',
+  'data-color-theme',
+  'data-bs-theme',
+  'data-scheme',
+  'data-darkmode',
+  'theme',
+  'theme-mode',
+  'color-mode',
+];
 const HEAD_THEME_ELEMENTS = 'style, link, base, meta[name="color-scheme"]';
 
 export interface DetectorHint {
@@ -37,13 +49,21 @@ function explicitDarkSignal(documentValue: Document, systemDark?: boolean): bool
   ) {
     return true;
   }
-  for (const element of [documentValue.documentElement, documentValue.body]) {
+  const body = documentValue.body as HTMLElement | null;
+  const targets = body === null ? [documentValue.documentElement] : [documentValue.documentElement, body];
+  for (const element of targets) {
     if (
       [...element.classList].some((name) => /^(dark|dark-mode|dark-theme|theme-dark|night)$/.test(name.toLowerCase()))
     ) {
       return true;
     }
+    if (element.hasAttribute('dark') && element.getAttribute('dark')?.toLowerCase().trim() !== 'false') {
+      return true;
+    }
     for (const attribute of THEME_ATTRIBUTES) {
+      if (attribute === 'dark') {
+        continue;
+      }
       const value = element.getAttribute(attribute)?.toLowerCase().trim();
       if (value !== undefined && DARK_ATTRIBUTE_VALUES.has(value)) {
         return true;
@@ -73,10 +93,11 @@ function hintMatches(documentValue: Document, hint: DetectorHint, systemDark?: b
   if (hint.match.some((selector) => target.matches(selector))) {
     return true;
   }
+  const body = documentValue.body as HTMLElement | null;
   if (
     hint.matchLight?.some((selector) => target.matches(selector)) &&
     !documentValue.documentElement.hasAttribute('style') &&
-    !documentValue.body.hasAttribute('style')
+    body?.hasAttribute('style') !== true
   ) {
     return explicitDarkSignal(documentValue, systemDark);
   }
@@ -133,31 +154,49 @@ function getVisibleSamples(documentValue: Document): readonly Element[] {
   return samples.size === 0 ? [documentValue.documentElement, documentValue.body] : [...samples];
 }
 
+function resolveEffectiveBackground(element: Element): readonly [number, number, number, number] | undefined {
+  let current: Element | null = element;
+  while (current !== null) {
+    if (current.closest('[data-safari-dark-mode], [class*="darkreader"]') !== null) {
+      return undefined;
+    }
+    const background = parseRgb(getComputedStyle(current).backgroundColor);
+    if (background !== undefined && background[3] >= 0.5) {
+      return background;
+    }
+    current = current.parentElement;
+  }
+  return undefined;
+}
+
 function detectFromVisibleColors(documentValue: Document): boolean {
+  if ((documentValue.body as HTMLElement | null) === null) {
+    return false;
+  }
   let darkSamples = 0;
+  let lightSamples = 0;
   for (const element of getVisibleSamples(documentValue)) {
     if (element.closest('[data-safari-dark-mode], [class*="darkreader"]') !== null) {
       continue;
     }
-    const style = getComputedStyle(element);
-    const background = parseRgb(style.backgroundColor);
-    const foreground = parseRgb(style.color);
-    if (background !== undefined && background[3] >= 0.5) {
+    const background = resolveEffectiveBackground(element);
+    const foreground = parseRgb(getComputedStyle(element).color);
+    if (background !== undefined) {
       const backgroundLightness = lightness(background);
       if (backgroundLightness > 0.55) {
-        return false;
-      }
-      if (foreground !== undefined && backgroundLightness < 0.25 && lightness(foreground) > 0.35) {
+        lightSamples += 1;
+      } else if (backgroundLightness < 0.25 && (foreground === undefined || lightness(foreground) > 0.15)) {
         darkSamples += 1;
       }
     } else if (foreground !== undefined) {
       if (lightness(foreground) < 0.4) {
-        return false;
+        lightSamples += 1;
+      } else {
+        darkSamples += 1;
       }
-      darkSamples += 1;
     }
   }
-  return darkSamples > 0;
+  return darkSamples > 0 && darkSamples >= 3 * lightSamples;
 }
 
 export function detectNativeDark(documentValue: Document, hint?: DetectorHint, systemDark?: boolean): boolean {
@@ -176,13 +215,38 @@ export function detectNativeDark(documentValue: Document, hint?: DetectorHint, s
   );
 }
 
-export function observeThemeChanges(documentValue: Document, callback: () => void): MutationObserver {
+function hintAttributes(hint?: DetectorHint): readonly string[] {
+  const attributes = new Set<string>(['class', 'style', ...THEME_ATTRIBUTES]);
+  for (const selector of [...(hint?.match ?? []), ...(hint?.matchLight ?? [])]) {
+    for (const match of selector.matchAll(/\[([a-zA-Z0-9_-]+)/g)) {
+      if (match[1] !== undefined) {
+        attributes.add(match[1]);
+      }
+    }
+  }
+  return [...attributes];
+}
+
+export function observeThemeChanges(
+  documentValue: Document,
+  callback: () => void,
+  hint?: DetectorHint,
+): MutationObserver {
+  const attributeFilter = hintAttributes(hint);
+  const customTargetSelector =
+    hint?.target !== undefined &&
+    hint.target !== 'html' &&
+    hint.target !== 'body' &&
+    !hint.target.startsWith('link')
+      ? hint.target
+      : undefined;
   const isExtensionOwned = (node: Node): boolean => {
     const element = node instanceof Element ? node : node.parentElement;
     return (element?.closest('[data-safari-dark-mode], .darkreader, [class^="darkreader--"]') ?? null) !== null;
   };
   let observedBody: HTMLElement | null = null;
   let observedHead: HTMLHeadElement | null = null;
+  let observedHintTarget: Element | null = null;
 
   const isThemeNode = (node: Node): boolean =>
     node instanceof Element && (node.matches(HEAD_THEME_ELEMENTS) || node.querySelector(HEAD_THEME_ELEMENTS) !== null);
@@ -221,7 +285,7 @@ export function observeThemeChanges(documentValue: Document, callback: () => voi
       observedBody = body;
       observer.observe(observedBody, {
         attributes: true,
-        attributeFilter: ['class', 'style', ...THEME_ATTRIBUTES],
+        attributeFilter: [...attributeFilter],
       });
     }
     const head = documentValue.head as HTMLHeadElement | null;
@@ -235,12 +299,22 @@ export function observeThemeChanges(documentValue: Document, callback: () => voi
         attributeFilter: ['content', 'name', 'href', 'rel', 'media', 'disabled'],
       });
     }
+    if (customTargetSelector !== undefined) {
+      const target = documentValue.querySelector(customTargetSelector);
+      if (target !== null && target !== observedHintTarget && target !== observedBody && target !== observedHead) {
+        observedHintTarget = target;
+        observer.observe(observedHintTarget, {
+          attributes: true,
+          attributeFilter: [...attributeFilter],
+        });
+      }
+    }
   };
 
   observer.observe(documentValue.documentElement, {
     childList: true,
     attributes: true,
-    attributeFilter: ['class', 'style', ...THEME_ATTRIBUTES],
+    attributeFilter: [...attributeFilter],
   });
   attachSecondaryTargets();
   return observer;

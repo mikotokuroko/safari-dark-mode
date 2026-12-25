@@ -14,7 +14,9 @@ const systemColorScheme = typeof matchMedia === 'function' ? matchMedia('(prefer
 let settings: SettingsV1 | undefined;
 let status: PageStatus | undefined;
 let detectorHint: DetectorHint | null | undefined;
+let detectorHintHref = '';
 let themeObserver: MutationObserver | undefined;
+let observedHint: DetectorHint | undefined;
 
 function installPreload(): void {
   if (document.getElementById(PRELOAD_ID) !== null) {
@@ -41,18 +43,27 @@ function isSystemDark(): boolean {
 }
 
 function getPageDetectorHint(): DetectorHint | undefined {
-  if (detectorHint === undefined) {
+  if (detectorHint === undefined || detectorHintHref !== location.href) {
+    detectorHintHref = location.href;
     detectorHint = getDetectorHint(location.href) ?? null;
   }
   return detectorHint ?? undefined;
 }
 
-function syncThemeObserver(shouldObserve: boolean): void {
+function syncThemeObserver(shouldObserve: boolean, hint?: DetectorHint): void {
   if (shouldObserve) {
-    themeObserver ??= observeThemeChanges(document, debouncedReevaluation.schedule);
+    if (themeObserver !== undefined && observedHint !== hint) {
+      themeObserver.disconnect();
+      themeObserver = undefined;
+    }
+    if (themeObserver === undefined) {
+      observedHint = hint;
+      themeObserver = observeThemeChanges(document, debouncedReevaluation.schedule, hint);
+    }
   } else if (themeObserver !== undefined) {
     themeObserver.disconnect();
     themeObserver = undefined;
+    observedHint = undefined;
   }
 }
 
@@ -69,9 +80,8 @@ function reevaluate(current: SettingsV1): void {
   const autoDark = current.enabled && mode === 'auto' && systemDark;
   const hint = autoDark ? getPageDetectorHint() : undefined;
   const shouldDetectNative = autoDark && hint?.noDarkTheme !== true;
-  syncThemeObserver(shouldDetectNative);
-  const body = document.body as HTMLElement | null;
-  const nativeDark = shouldDetectNative && body !== null && detectNativeDark(document, hint, systemDark);
+  syncThemeObserver(shouldDetectNative, hint);
+  const nativeDark = shouldDetectNative && detectNativeDark(document, hint, systemDark);
   const decision = decidePolicy(current, hostname, nativeDark, systemDark);
   if (decision.apply) {
     enableEngine(current, location.href);

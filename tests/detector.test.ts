@@ -127,6 +127,63 @@ describe('native-theme detector', () => {
     expect(detectNativeDark(document)).toBe(false);
   });
 
+  it('recognizes a bare dark attribute even before document.body exists', () => {
+    const body = document.body;
+    body.remove();
+    try {
+      document.documentElement.setAttribute('dark', '');
+      expect(detectNativeDark(document)).toBe(true);
+      document.documentElement.setAttribute('dark', 'false');
+      expect(detectNativeDark(document)).toBe(false);
+    } finally {
+      document.documentElement.removeAttribute('dark');
+      document.documentElement.append(body);
+    }
+  });
+
+  it('resolves transparent sample backgrounds from ancestors and tolerates a small light badge', () => {
+    const darkSpans = Array.from(
+      {length: 15},
+      (_, index) => `<span id="muted-${String(index)}" style="color:rgb(136, 136, 136)">Muted ${String(index)}</span>`,
+    ).join('');
+    document.body.innerHTML = [
+      `<div id="shell" style="background-color:rgb(16, 16, 16)">${darkSpans}</div>`,
+      '<span id="badge" style="background-color:rgb(255, 255, 255);color:rgb(0, 0, 0)">New</span>',
+    ].join('');
+    const badge = document.getElementById('badge');
+    const lightBadges = Array.from({length: 8}, (_, index) => {
+      const el = document.createElement('span');
+      el.id = `badge-${String(index)}`;
+      el.style.cssText = 'background-color:rgb(255, 255, 255);color:rgb(0, 0, 0)';
+      document.body.append(el);
+      return el;
+    });
+    const mutedEls = Array.from({length: 15}, (_, index) => document.getElementById(`muted-${String(index)}`));
+    Object.defineProperty(globalThis, 'innerWidth', {configurable: true, value: 1024});
+    Object.defineProperty(globalThis, 'innerHeight', {configurable: true, value: 1024});
+    let calls = 0;
+    Object.defineProperty(document, 'elementFromPoint', {
+      configurable: true,
+      value: vi.fn(() => {
+        calls += 1;
+        return calls === 1 ? badge : (mutedEls[calls - 2] ?? null);
+      }),
+    });
+    expect(detectNativeDark(document)).toBe(true);
+
+    let splitCalls = 0;
+    Object.defineProperty(document, 'elementFromPoint', {
+      configurable: true,
+      value: vi.fn(() => {
+        const index = Math.floor(splitCalls / 2);
+        const element = splitCalls % 2 === 0 ? lightBadges[index] : mutedEls[index];
+        splitCalls += 1;
+        return element ?? null;
+      }),
+    });
+    expect(detectNativeDark(document)).toBe(false);
+  });
+
   it('disables extension styles while sampling to prevent feedback loops', () => {
     document.head.innerHTML = '<style class="darkreader darkreader--sync">body{background:#111;color:#eee}</style>';
     const sheet = document.styleSheets[0];
@@ -177,6 +234,29 @@ describe('dynamic reevaluation', () => {
       await Promise.resolve();
       expect(callback).toHaveBeenCalledTimes(4);
     } finally {
+      observer.disconnect();
+    }
+  });
+
+  it('observes bare dark and hint-specific attributes', async () => {
+    const callback = vi.fn();
+    const observer = observeThemeChanges(document, callback, {
+      target: 'html',
+      match: ['[data-custom-scheme="dark"]'],
+      noDarkTheme: false,
+      systemTheme: false,
+    });
+    try {
+      document.documentElement.setAttribute('dark', '');
+      await Promise.resolve();
+      expect(callback).toHaveBeenCalledTimes(1);
+
+      document.documentElement.setAttribute('data-custom-scheme', 'dark');
+      await Promise.resolve();
+      expect(callback).toHaveBeenCalledTimes(2);
+    } finally {
+      document.documentElement.removeAttribute('dark');
+      document.documentElement.removeAttribute('data-custom-scheme');
       observer.disconnect();
     }
   });
