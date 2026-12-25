@@ -1,9 +1,18 @@
 /**
  * Indexes host patterns by block ID. The content script only decodes blocks it uses.
  */
+function pushUnique(record, key, id) {
+  const list = (record[key] ??= []);
+  if (!list.includes(id)) {
+    list.push(id);
+  }
+}
+
 export function compileConfigText(text) {
   const exact = Object.create(null);
-  const wildcards = Object.create(null);
+  const domains = Object.create(null);
+  const paths = Object.create(null);
+  const wildcards = [];
   const global = [];
   const blocks = [];
 
@@ -42,16 +51,38 @@ export function compileConfigText(text) {
     const blockId = blocks.length;
     blocks.push(JSON.stringify(commands));
     for (const rawPattern of patterns) {
-      const clean = rawPattern.replace(/^\^/, '').replace(/\/$/, '').toLowerCase();
-      if (clean === '*') {
+      const lower = rawPattern.toLowerCase();
+      if (lower === '*') {
         global.push(blockId);
-      } else if (clean.startsWith('*.')) {
-        (wildcards[clean.slice(2)] ??= []).push(blockId);
-      } else if (clean !== '') {
-        (exact[clean] ??= []).push(blockId);
+        continue;
+      }
+      const isAnchored = lower.startsWith('^');
+      const withoutCaret = isAnchored ? lower.slice(1) : lower;
+      const trimmed = withoutCaret.replace(/\/$/, '');
+      if (trimmed === '') {
+        continue;
+      }
+      const slashIndex = trimmed.indexOf('/');
+      if (slashIndex === -1) {
+        if (!trimmed.includes('*')) {
+          pushUnique(isAnchored ? exact : domains, trimmed, blockId);
+        } else if (!isAnchored && trimmed.startsWith('*.') && !trimmed.slice(2).includes('*')) {
+          pushUnique(domains, trimmed.slice(2), blockId);
+        } else {
+          wildcards.push([lower, blockId]);
+        }
+      } else {
+        const hostPart = trimmed.slice(0, slashIndex);
+        const pathPart = trimmed.slice(slashIndex);
+        const normalizedHost = hostPart.startsWith('*.') ? hostPart.slice(2) : hostPart;
+        if (!isAnchored && normalizedHost !== '' && !normalizedHost.includes('*')) {
+          (paths[normalizedHost] ??= []).push([pathPart, blockId]);
+        } else {
+          wildcards.push([lower, blockId]);
+        }
       }
     }
   }
 
-  return {exact, wildcards, global, blocks};
+  return {exact, domains, paths, wildcards, global, blocks};
 }

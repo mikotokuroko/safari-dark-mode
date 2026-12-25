@@ -1,6 +1,6 @@
 import {disable, enable, setFetchMethod} from '../vendor/darkreader/darkreader.mjs';
 import type {ResourceFetchResult, SettingsV1} from '../shared/contracts';
-import {getDynamicThemeFix} from './upstream-config';
+import {getDynamicThemeFixWithKey} from './upstream-config';
 import {sendRuntimeMessage} from '../shared/webextension';
 
 function decodeBase64(value: string): Uint8Array<ArrayBuffer> {
@@ -32,8 +32,8 @@ setFetchMethod(proxiedFetch);
 let activeTheme = '';
 
 export function enableEngine(settings: SettingsV1, url: string): void {
-  const hostname = new URL(url).hostname.toLowerCase();
-  const key = JSON.stringify([settings.brightness, settings.contrast, settings.sepia, hostname]);
+  const {key: fixKey, fix} = getDynamicThemeFixWithKey(url);
+  const key = JSON.stringify([settings.brightness, settings.contrast, settings.sepia, fixKey]);
   if (activeTheme === key) {
     return;
   }
@@ -44,7 +44,7 @@ export function enableEngine(settings: SettingsV1, url: string): void {
       contrast: settings.contrast,
       sepia: settings.sepia,
     },
-    getDynamicThemeFix(url),
+    fix,
   );
   activeTheme = key;
 }

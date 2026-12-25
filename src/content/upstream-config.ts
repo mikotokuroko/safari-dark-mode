@@ -14,28 +14,82 @@ export interface DynamicThemeFix {
   readonly ignoreCSSUrl: string[];
 }
 
-function matchingBlockIds(config: CompiledConfig, hostname: string, includeGlobal: boolean): Set<number> {
-  const matches = new Set(includeGlobal ? config.global : undefined);
+function escapeRegex(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function pathMatches(pathAndSearch: string, pathPattern: string): boolean {
+  const needsBoundary = /[a-z0-9]$/.test(pathPattern);
+  if (pathPattern.includes('*')) {
+    const body = pathPattern.split('*').map(escapeRegex).join('.*');
+    const suffix = needsBoundary ? '(?:$|[/?#&])' : '';
+    return new RegExp(`^${body}${suffix}`).test(pathAndSearch);
+  }
+  if (!pathAndSearch.startsWith(pathPattern)) {
+    return false;
+  }
+  if (!needsBoundary || pathAndSearch.length === pathPattern.length) {
+    return true;
+  }
+  const next = pathAndSearch[pathPattern.length] ?? '';
+  return next === '/' || next === '?' || next === '#' || next === '&';
+}
+
+function wildcardMatches(hostname: string, pathAndSearch: string, pattern: string): boolean {
+  const isAnchored = pattern.startsWith('^');
+  let rest = isAnchored ? pattern.slice(1) : pattern;
+  if (rest.startsWith('*.')) {
+    rest = rest.slice(2);
+  }
+  rest = rest.replace(/\/$/, '');
+  const slashIndex = rest.indexOf('/');
+  const hostPattern = slashIndex === -1 ? rest : rest.slice(0, slashIndex);
+  const pathPattern = slashIndex === -1 ? undefined : rest.slice(slashIndex);
+  const hostRegexBody = hostPattern.split('*').map(escapeRegex).join('[^.]+');
+  const hostRegex = new RegExp(`^${isAnchored ? '' : '(?:.+\\.)?'}${hostRegexBody}$`);
+  if (!hostRegex.test(hostname)) {
+    return false;
+  }
+  return pathPattern === undefined || pathMatches(pathAndSearch, pathPattern);
+}
+
+function matchingBlockIds(config: CompiledConfig, url: string, includeGlobal: boolean): number[] {
+  const parsed = new URL(url);
+  const hostname = parsed.hostname.toLowerCase();
+  const pathAndSearch = `${parsed.pathname}${parsed.search}`.toLowerCase();
+  const matches = new Set<number>(includeGlobal ? config.global : undefined);
+
   if (Object.hasOwn(config.exact, hostname)) {
     for (const id of config.exact[hostname] ?? []) {
       matches.add(id);
     }
   }
 
-  const wildcardIds: number[] = [];
   let suffix: string | undefined = hostname;
   while (suffix !== undefined) {
-    if (Object.hasOwn(config.wildcards, suffix)) {
-      wildcardIds.push(...(config.wildcards[suffix] ?? []));
+    if (Object.hasOwn(config.paths, suffix)) {
+      for (const [pathPattern, id] of config.paths[suffix] ?? []) {
+        if (pathMatches(pathAndSearch, pathPattern)) {
+          matches.add(id);
+        }
+      }
+    }
+    if (Object.hasOwn(config.domains, suffix)) {
+      for (const id of config.domains[suffix] ?? []) {
+        matches.add(id);
+      }
     }
     const dot = suffix.indexOf('.');
     suffix = dot === -1 ? undefined : suffix.slice(dot + 1);
   }
-  // IDs follow source order, even when a host matches several wildcard suffixes.
-  for (const id of wildcardIds.sort((first, second) => first - second)) {
-    matches.add(id);
+
+  for (const [pattern, id] of config.wildcards) {
+    if (wildcardMatches(hostname, pathAndSearch, pattern)) {
+      matches.add(id);
+    }
   }
-  return matches;
+
+  return [...matches];
 }
 
 function readCommands(config: CompiledConfig, id: number): Commands {
@@ -52,8 +106,7 @@ function lines(value: string | undefined): string[] {
 }
 
 export function getDetectorHint(url: string): DetectorHint | undefined {
-  const hostname = new URL(url).hostname.toLowerCase();
-  for (const id of matchingBlockIds(detectorHints, hostname, false)) {
+  for (const id of matchingBlockIds(detectorHints, url, false)) {
     if (detectorHints.global.includes(id)) {
       continue;
     }
@@ -73,18 +126,25 @@ export function getDetectorHint(url: string): DetectorHint | undefined {
   return undefined;
 }
 
-export function getDynamicThemeFix(url: string): DynamicThemeFix {
-  const hostname = new URL(url).hostname.toLowerCase();
-  const blocks = Array.from(matchingBlockIds(dynamicFixes, hostname, true), (id) => readCommands(dynamicFixes, id));
+export function getDynamicThemeFixWithKey(url: string): {key: string; fix: DynamicThemeFix} {
+  const ids = matchingBlockIds(dynamicFixes, url, true);
+  const blocks = ids.map((id) => readCommands(dynamicFixes, id));
   return {
-    invert: blocks.flatMap((commands) => lines(commands.INVERT)),
-    css: blocks
-      .map((commands) => commands.CSS ?? '')
-      .filter(Boolean)
-      .join('\n'),
-    ignoreInlineStyle: blocks.flatMap((commands) => lines(commands['IGNORE INLINE STYLE'])),
-    ignoreImageAnalysis: blocks.flatMap((commands) => lines(commands['IGNORE IMAGE ANALYSIS'])),
-    disableStyleSheetsProxy: false,
-    ignoreCSSUrl: blocks.flatMap((commands) => lines(commands['IGNORE CSS URL'])),
+    key: ids.join(','),
+    fix: {
+      invert: blocks.flatMap((commands) => lines(commands.INVERT)),
+      css: blocks
+        .map((commands) => commands.CSS ?? '')
+        .filter(Boolean)
+        .join('\n'),
+      ignoreInlineStyle: blocks.flatMap((commands) => lines(commands['IGNORE INLINE STYLE'])),
+      ignoreImageAnalysis: blocks.flatMap((commands) => lines(commands['IGNORE IMAGE ANALYSIS'])),
+      disableStyleSheetsProxy: false,
+      ignoreCSSUrl: blocks.flatMap((commands) => lines(commands['IGNORE CSS URL'])),
+    },
   };
+}
+
+export function getDynamicThemeFix(url: string): DynamicThemeFix {
+  return getDynamicThemeFixWithKey(url).fix;
 }

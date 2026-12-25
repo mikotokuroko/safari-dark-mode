@@ -37,4 +37,27 @@ describe('compiled upstream configuration', () => {
     expect(getDetectorHint('https://export.arxiv.org/')?.matchLight).toBeUndefined();
     expect(getDetectorHint('https://notwikipedia.org/')).toBeUndefined();
   });
+
+  it('matches YouTube subdomains for both detector hints and dynamic theme fixes', () => {
+    expect(getDetectorHint('https://www.youtube.com/watch?v=dQw4w9WgXcQ')).toMatchObject({
+      target: 'html',
+      match: ['[dark]'],
+    });
+    expect(getDynamicThemeFix('https://www.youtube.com/watch?v=dQw4w9WgXcQ').css).toContain(
+      '.ytdVolumeControlsNativeSlider',
+    );
+    expect(getDetectorHint('https://notyoutube.com/')).toBeUndefined();
+    expect(getDynamicThemeFix('https://notyoutube.com/')).toEqual(globalFix);
+  });
+
+  it('matches path-scoped detector hints without false prefix matches', () => {
+    expect(getDetectorHint('https://www.linkedin.com/feed/')).toBeDefined();
+    expect(getDetectorHint('https://www.linkedin.com/feedback')).toBeUndefined();
+  });
+
+  it('matches host wildcard patterns without matching unrelated domains', () => {
+    expect(getDynamicThemeFix('https://www.amazon.com/')).not.toEqual(globalFix);
+    expect(getDynamicThemeFix('https://www.amazon.co.uk/')).not.toEqual(globalFix);
+    expect(getDynamicThemeFix('https://notamazon.com/')).toEqual(globalFix);
+  });
 });
