@@ -6,7 +6,6 @@ describe('popup/background/content contracts', () => {
     {type: 'get-settings'},
     {type: 'replace-settings', settings: {}},
     {type: 'get-page-state', tabId: 1},
-    {type: 'report-page-state', state: {hostname: 'example.com', status: 'darkened'}},
     {type: 'resource-fetch', url: 'https://example.com/style.css'},
   ])('recognizes $type requests', (message) => {
     expect(isRuntimeRequest(message)).toBe(true);

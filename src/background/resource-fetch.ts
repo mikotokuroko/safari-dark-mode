@@ -29,6 +29,9 @@ export function validateHttpUrl(rawUrl: string): URL | undefined {
 }
 
 function encodeBase64(bytes: Uint8Array): string {
+  if (typeof bytes.toBase64 === 'function') {
+    return bytes.toBase64();
+  }
   let binary = '';
   const chunkSize = 32_768;
   for (let offset = 0; offset < bytes.length; offset += chunkSize) {

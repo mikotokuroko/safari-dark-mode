@@ -10,13 +10,7 @@ export interface SettingsV1 {
 }
 
 export type PageStatus =
-  | 'darkened'
-  | 'native-dark'
-  | 'system-light'
-  | 'disabled'
-  | 'forced'
-  | 'unsupported'
-  | 'access-unavailable';
+  'darkened' | 'native-dark' | 'system-light' | 'disabled' | 'forced' | 'unsupported' | 'access-unavailable';
 
 export interface PageState {
   readonly hostname: string;
@@ -28,12 +22,7 @@ export interface ResourceFetchRequest {
   readonly url: string;
 }
 
-export type ResourceFetchErrorCode =
-  | 'invalid-url'
-  | 'http-error'
-  | 'timeout'
-  | 'too-large'
-  | 'network-error';
+export type ResourceFetchErrorCode = 'invalid-url' | 'http-error' | 'timeout' | 'too-large' | 'network-error';
 
 export interface ResourceFetchSuccess {
   readonly ok: true;
@@ -65,33 +54,19 @@ export interface GetPageStateRequest {
   readonly tabId: number;
 }
 
-export interface ReportPageStateRequest {
-  readonly type: 'report-page-state';
-  readonly state: PageState;
-}
-
 export interface SettingsChangedMessage {
   readonly type: 'settings-changed';
   readonly settings: SettingsV1;
 }
 
-export type RuntimeRequest =
-  | ResourceFetchRequest
-  | GetSettingsRequest
-  | ReplaceSettingsRequest
-  | GetPageStateRequest
-  | ReportPageStateRequest;
+export type RuntimeRequest = ResourceFetchRequest | GetSettingsRequest | ReplaceSettingsRequest | GetPageStateRequest;
 
 export function isRuntimeRequest(value: unknown): value is RuntimeRequest {
   if (typeof value !== 'object' || value === null || !('type' in value)) {
     return false;
   }
   const type = (value as {readonly type: unknown}).type;
-  return typeof type === 'string' && [
-    'resource-fetch',
-    'get-settings',
-    'replace-settings',
-    'get-page-state',
-    'report-page-state',
-  ].includes(type);
+  return (
+    typeof type === 'string' && ['resource-fetch', 'get-settings', 'replace-settings', 'get-page-state'].includes(type)
+  );
 }

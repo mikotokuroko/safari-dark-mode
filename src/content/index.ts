@@ -1,15 +1,22 @@
-import type {PageState, SettingsChangedMessage, SettingsV1} from '../shared/contracts';
+import type {PageState, PageStatus, SettingsChangedMessage, SettingsV1} from '../shared/contracts';
 import {createDebouncedTask} from '../shared/debounce';
 import {decidePolicy} from '../shared/policy';
 import {SETTINGS_STORAGE_KEY, validateSettings} from '../shared/settings';
 import {detectNativeDark, observeThemeChanges} from './detector';
+import type {DetectorHint} from './detector';
 import {disableEngine, enableEngine} from './engine';
 import {getDetectorHint} from './upstream-config';
 import {sendRuntimeMessage, storageGet} from '../shared/webextension';
 
 const PRELOAD_ID = 'safari-dark-mode-preload';
-let settings: SettingsV1;
+const hostname = location.hostname.toLowerCase();
+const systemColorScheme = typeof matchMedia === 'function' ? matchMedia('(prefers-color-scheme: dark)') : undefined;
+let settings: SettingsV1 | undefined;
+let status: PageStatus | undefined;
+let detectorHint: DetectorHint | null | undefined;
+let detectorHintHref = '';
 let themeObserver: MutationObserver | undefined;
+let observedHint: DetectorHint | undefined;
 
 function installPreload(): void {
   if (document.getElementById(PRELOAD_ID) !== null) {
@@ -19,79 +26,112 @@ function installPreload(): void {
   style.id = PRELOAD_ID;
   style.dataset.safariDarkMode = 'preload';
   style.textContent = ':root{background:#181a1b!important;color-scheme:dark}';
-  (document.querySelector('head') ?? document.documentElement).append(style);
+  const head = document.head as HTMLHeadElement | null;
+  (head ?? document.documentElement).append(style);
 }
 
 function removePreload(): void {
   document.getElementById(PRELOAD_ID)?.remove();
 }
 
-function report(state: PageState): void {
-  if (window === window.top) {
-    void sendRuntimeMessage({type: 'report-page-state', state}).catch(() => undefined);
-  }
-}
-
-function getDarkColorSchemeQuery(): MediaQueryList | undefined {
-  return typeof matchMedia === 'function' ? matchMedia('(prefers-color-scheme: dark)') : undefined;
+function readPageState(): PageState | undefined {
+  return status === undefined ? undefined : {hostname, status};
 }
 
 function isSystemDark(): boolean {
-  return getDarkColorSchemeQuery()?.matches ?? true;
+  return systemColorScheme?.matches ?? true;
 }
 
-function syncThemeObserver(shouldObserve: boolean): void {
+function getPageDetectorHint(): DetectorHint | undefined {
+  if (detectorHint === undefined || detectorHintHref !== location.href) {
+    detectorHintHref = location.href;
+    detectorHint = getDetectorHint(location.href) ?? null;
+  }
+  return detectorHint ?? undefined;
+}
+
+function syncThemeObserver(shouldObserve: boolean, hint?: DetectorHint): void {
   if (shouldObserve) {
-    themeObserver ??= observeThemeChanges(document, debouncedReevaluation.schedule);
+    if (themeObserver !== undefined && observedHint !== hint) {
+      themeObserver.disconnect();
+      themeObserver = undefined;
+    }
+    if (themeObserver === undefined) {
+      observedHint = hint;
+      themeObserver = observeThemeChanges(document, debouncedReevaluation.schedule, hint);
+    }
   } else if (themeObserver !== undefined) {
     themeObserver.disconnect();
     themeObserver = undefined;
+    observedHint = undefined;
   }
 }
 
-function reevaluate(): PageState {
-  const hostname = location.hostname.toLowerCase();
+function reevaluate(current: SettingsV1): void {
   if (!/^https?:$/.test(location.protocol)) {
     syncThemeObserver(false);
     disableEngine();
     removePreload();
-    const state: PageState = {hostname, status: 'unsupported'};
-    report(state);
-    return state;
+    status = 'unsupported';
+    return;
   }
-  const mode = settings.siteModes[hostname] ?? 'auto';
+  const mode = current.siteModes[hostname] ?? 'auto';
   const systemDark = isSystemDark();
-  const shouldDetectNative = settings.enabled && mode === 'auto' && systemDark;
-  syncThemeObserver(shouldDetectNative);
-  const nativeDark = shouldDetectNative
-    && document.querySelector('body') !== null && detectNativeDark(document, getDetectorHint(location.href));
-  const decision = decidePolicy(settings, hostname, nativeDark, systemDark);
+  const autoDark = current.enabled && mode === 'auto' && systemDark;
+  const hint = autoDark ? getPageDetectorHint() : undefined;
+  const shouldDetectNative = autoDark && hint?.noDarkTheme !== true;
+  syncThemeObserver(shouldDetectNative, hint);
+  const nativeDark = shouldDetectNative && detectNativeDark(document, hint, systemDark);
+  const decision = decidePolicy(current, hostname, nativeDark, systemDark);
   if (decision.apply) {
-    enableEngine(settings, location.href);
+    enableEngine(current, location.href);
   } else {
     disableEngine();
   }
   removePreload();
-  const state: PageState = {hostname, status: decision.status};
-  report(state);
-  return state;
+  status = decision.status;
 }
 
-const debouncedReevaluation = createDebouncedTask(reevaluate, 180);
+const debouncedReevaluation = createDebouncedTask(() => {
+  if (settings !== undefined) {
+    reevaluate(settings);
+  }
+}, 180);
+
+function applySettings(next: SettingsV1): void {
+  const previous = settings;
+  if (
+    previous?.enabled === next.enabled &&
+    previous.siteModes[hostname] === next.siteModes[hostname] &&
+    previous.brightness === next.brightness &&
+    previous.contrast === next.contrast &&
+    previous.sepia === next.sepia
+  ) {
+    return;
+  }
+  reevaluate(next);
+  settings = next;
+  debouncedReevaluation.cancel();
+}
 
 function watchChanges(): void {
+  const scheduleIfAutomatic = (): void => {
+    if (settings?.enabled === true && (settings.siteModes[hostname] ?? 'auto') === 'auto') {
+      debouncedReevaluation.schedule();
+    }
+  };
   for (const method of ['pushState', 'replaceState'] as const) {
     const original: (...args: Parameters<History[typeof method]>) => void = history[method].bind(history);
     history[method] = function (...args: Parameters<History[typeof method]>): void {
       original(...args);
-      debouncedReevaluation.schedule();
+      scheduleIfAutomatic();
     } as History[typeof method];
   }
-  addEventListener('pageshow', debouncedReevaluation.schedule);
-  document.addEventListener('DOMContentLoaded', debouncedReevaluation.schedule, {once: true});
-  addEventListener('popstate', debouncedReevaluation.schedule);
-  addEventListener('hashchange', debouncedReevaluation.schedule);
-  getDarkColorSchemeQuery()?.addEventListener('change', debouncedReevaluation.schedule);
+  addEventListener('pageshow', scheduleIfAutomatic);
+  document.addEventListener('DOMContentLoaded', scheduleIfAutomatic, {once: true});
+  addEventListener('popstate', scheduleIfAutomatic);
+  addEventListener('hashchange', scheduleIfAutomatic);
+  systemColorScheme?.addEventListener('change', scheduleIfAutomatic);
 }
 
 async function loadInitialSettings(): Promise<SettingsV1> {
@@ -107,12 +147,14 @@ async function loadInitialSettings(): Promise<SettingsV1> {
 
 async function initialize(): Promise<void> {
   try {
-    settings = await loadInitialSettings();
-    reevaluate();
+    const stored = await loadInitialSettings();
+    if (settings === undefined) {
+      applySettings(stored);
+    }
     watchChanges();
   } catch {
     removePreload();
-    report({hostname: location.hostname.toLowerCase(), status: 'access-unavailable'});
+    status ??= 'access-unavailable';
   }
 }
 
@@ -122,12 +164,13 @@ if (isSystemDark()) {
 void initialize();
 
 chrome.runtime.onMessage.addListener((message: unknown, _sender, sendResponse): boolean => {
-  const candidate = message as Partial<SettingsChangedMessage>;
-  if (candidate.type === 'settings-changed') {
-    settings = validateSettings(candidate.settings);
-    const state = reevaluate();
-    sendResponse(state);
-    return false;
+  if (typeof message === 'object' && message !== null && 'type' in message) {
+    if (message.type === 'settings-changed') {
+      applySettings(validateSettings((message as Partial<SettingsChangedMessage>).settings));
+      sendResponse(readPageState());
+    } else if (message.type === 'read-page-state') {
+      sendResponse(readPageState());
+    }
   }
   return false;
 });
@@ -135,7 +178,6 @@ chrome.runtime.onMessage.addListener((message: unknown, _sender, sendResponse): 
 (chrome.storage as typeof chrome.storage | undefined)?.onChanged.addListener((changes, areaName): void => {
   const entry = changes[SETTINGS_STORAGE_KEY];
   if (areaName === 'local' && entry?.newValue !== undefined) {
-    settings = validateSettings(entry.newValue);
-    reevaluate();
+    applySettings(validateSettings(entry.newValue));
   }
 });

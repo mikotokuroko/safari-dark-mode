@@ -1,22 +1,9 @@
-import detectorHintsSource from '../vendor/darkreader/detector-hints.config';
-import dynamicFixesSource from '../vendor/darkreader/dynamic-theme-fixes.config';
+import type {CompiledConfig} from '../../scripts/config-compiler.mjs';
+import detectorHints from '../vendor/darkreader/detector-hints.config';
+import dynamicFixes from '../vendor/darkreader/dynamic-theme-fixes.config';
 import type {DetectorHint} from './detector';
 
-interface ConfigBlock {
-  readonly patterns: readonly string[];
-  readonly commands: Readonly<Record<string, string>>;
-}
-
-interface WildcardEntry {
-  readonly suffix: string;
-  readonly block: ConfigBlock;
-}
-
-interface CompiledConfig {
-  readonly exact: Readonly<Record<string, readonly ConfigBlock[]>>;
-  readonly wildcards: readonly WildcardEntry[];
-  readonly global: readonly ConfigBlock[];
-}
+type Commands = Readonly<Record<string, string>>;
 
 export interface DynamicThemeFix {
   readonly invert: string[];
@@ -27,107 +14,137 @@ export interface DynamicThemeFix {
   readonly ignoreCSSUrl: string[];
 }
 
-function compileRawConfig(text: string): CompiledConfig {
-  const exact: Record<string, ConfigBlock[]> = Object.create(null) as Record<string, ConfigBlock[]>;
-  const wildcards: WildcardEntry[] = [];
-  const global: ConfigBlock[] = [];
+function escapeRegex(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
 
-  for (const section of text.replace(/\r\n/g, '\n').split(/\n={16,}\n/g)) {
-    const sectionLines = section.trim().split('\n');
-    const patterns: string[] = [];
-    let index = 0;
-    while (index < sectionLines.length && (sectionLines[index]?.trim() ?? '') !== '') {
-      patterns.push(sectionLines[index]?.trim() ?? '');
-      index += 1;
+function pathMatches(pathAndSearch: string, pathPattern: string): boolean {
+  const needsBoundary = /[a-z0-9]$/.test(pathPattern);
+  if (pathPattern.includes('*')) {
+    const body = pathPattern.split('*').map(escapeRegex).join('.*');
+    const suffix = needsBoundary ? '(?:$|[/?#&])' : '';
+    return new RegExp(`^${body}${suffix}`).test(pathAndSearch);
+  }
+  if (!pathAndSearch.startsWith(pathPattern)) {
+    return false;
+  }
+  if (!needsBoundary || pathAndSearch.length === pathPattern.length) {
+    return true;
+  }
+  const next = pathAndSearch[pathPattern.length] ?? '';
+  return next === '/' || next === '?' || next === '#' || next === '&';
+}
+
+function wildcardMatches(hostname: string, pathAndSearch: string, pattern: string): boolean {
+  const isAnchored = pattern.startsWith('^');
+  let rest = isAnchored ? pattern.slice(1) : pattern;
+  if (rest.startsWith('*.')) {
+    rest = rest.slice(2);
+  }
+  rest = rest.replace(/\/$/, '');
+  const slashIndex = rest.indexOf('/');
+  const hostPattern = slashIndex === -1 ? rest : rest.slice(0, slashIndex);
+  const pathPattern = slashIndex === -1 ? undefined : rest.slice(slashIndex);
+  const hostRegexBody = hostPattern.split('*').map(escapeRegex).join('[^.]+');
+  const hostRegex = new RegExp(`^${isAnchored ? '' : '(?:.+\\.)?'}${hostRegexBody}$`);
+  if (!hostRegex.test(hostname)) {
+    return false;
+  }
+  return pathPattern === undefined || pathMatches(pathAndSearch, pathPattern);
+}
+
+function matchingBlockIds(config: CompiledConfig, url: string, includeGlobal: boolean): number[] {
+  const parsed = new URL(url);
+  const hostname = parsed.hostname.toLowerCase();
+  const pathAndSearch = `${parsed.pathname}${parsed.search}`.toLowerCase();
+  const matches = new Set<number>(includeGlobal ? config.global : undefined);
+
+  if (Object.hasOwn(config.exact, hostname)) {
+    for (const id of config.exact[hostname] ?? []) {
+      matches.add(id);
     }
-    const commands: Record<string, string> = {};
-    while (index < sectionLines.length) {
-      while (index < sectionLines.length && (sectionLines[index]?.trim() ?? '') === '') {
-        index += 1;
-      }
-      const command = sectionLines[index]?.trim();
-      if (command === undefined) {
-        break;
-      }
-      index += 1;
-      const values: string[] = [];
-      while (index < sectionLines.length) {
-        const line = sectionLines[index] ?? '';
-        if (line.trim() === '' && /^[A-Z][A-Z ]+$/.test((sectionLines[index + 1] ?? '').trim())) {
-          break;
+  }
+
+  let suffix: string | undefined = hostname;
+  while (suffix !== undefined) {
+    if (Object.hasOwn(config.paths, suffix)) {
+      for (const [pathPattern, id] of config.paths[suffix] ?? []) {
+        if (pathMatches(pathAndSearch, pathPattern)) {
+          matches.add(id);
         }
-        values.push(line);
-        index += 1;
-      }
-      commands[command] = values.join('\n').trim();
-    }
-    if (patterns.length === 0) {
-      continue;
-    }
-    const block: ConfigBlock = {patterns, commands};
-    for (const rawPattern of patterns) {
-      const clean = rawPattern.replace(/^\^/, '').replace(/\/$/, '').toLowerCase();
-      if (clean === '*') {
-        global.push(block);
-      } else if (clean.startsWith('*.')) {
-        wildcards.push({suffix: clean.slice(2), block});
-      } else if (clean !== '') {
-        (exact[clean] ??= []).push(block);
       }
     }
+    if (Object.hasOwn(config.domains, suffix)) {
+      for (const id of config.domains[suffix] ?? []) {
+        matches.add(id);
+      }
+    }
+    const dot = suffix.indexOf('.');
+    suffix = dot === -1 ? undefined : suffix.slice(dot + 1);
   }
-  return {exact, wildcards, global};
-}
 
-function createLazyConfig(source: string | CompiledConfig): () => CompiledConfig {
-  let compiled: CompiledConfig | undefined = typeof source === 'string' ? undefined : source;
-  return () => (compiled ??= compileRawConfig(source as string));
-}
-
-const getDetectorHintsConfig = createLazyConfig(detectorHintsSource);
-const getDynamicFixesConfig = createLazyConfig(dynamicFixesSource);
-
-function matchingHostBlocks(config: CompiledConfig, hostname: string, includeGlobal: boolean): readonly ConfigBlock[] {
-  const matches = new Set<ConfigBlock>(includeGlobal ? config.global : undefined);
-  for (const block of config.exact[hostname] ?? []) {
-    matches.add(block);
-  }
-  for (const entry of config.wildcards) {
-    if (hostname === entry.suffix || hostname.endsWith(`.${entry.suffix}`)) {
-      matches.add(entry.block);
+  for (const [pattern, id] of config.wildcards) {
+    if (wildcardMatches(hostname, pathAndSearch, pattern)) {
+      matches.add(id);
     }
   }
+
   return [...matches];
 }
 
+function readCommands(config: CompiledConfig, id: number): Commands {
+  return JSON.parse(config.blocks[id] ?? '{}') as Commands;
+}
+
 function lines(value: string | undefined): string[] {
-  return value?.split('\n').map((line) => line.trim()).filter(Boolean) ?? [];
+  return (
+    value
+      ?.split('\n')
+      .map((line) => line.trim())
+      .filter(Boolean) ?? []
+  );
 }
 
 export function getDetectorHint(url: string): DetectorHint | undefined {
-  const hostname = new URL(url).hostname.toLowerCase();
-  const block = matchingHostBlocks(getDetectorHintsConfig(), hostname, false)
-    .find((candidate) => !candidate.patterns.includes('*'));
-  if (block === undefined) {
-    return undefined;
+  for (const id of matchingBlockIds(detectorHints, url, false)) {
+    if (detectorHints.global.includes(id)) {
+      continue;
+    }
+    const commands = readCommands(detectorHints, id);
+    const target = commands.TARGET ?? 'html';
+    const match = lines(commands.MATCH);
+    // Wikimedia's day preference is the light counterpart of the upstream night hint.
+    const hasWikimediaPreference = target === 'html' && match.includes('.skin-theme-clientpref-night');
+    return {
+      target,
+      match,
+      ...(hasWikimediaPreference ? {matchLight: ['.skin-theme-clientpref-day']} : {}),
+      noDarkTheme: 'NO DARK THEME' in commands,
+      systemTheme: 'SYSTEM THEME' in commands,
+    };
   }
+  return undefined;
+}
+
+export function getDynamicThemeFixWithKey(url: string): {key: string; fix: DynamicThemeFix} {
+  const ids = matchingBlockIds(dynamicFixes, url, true);
+  const blocks = ids.map((id) => readCommands(dynamicFixes, id));
   return {
-    target: block.commands.TARGET ?? 'html',
-    match: lines(block.commands.MATCH),
-    noDarkTheme: 'NO DARK THEME' in block.commands,
-    systemTheme: 'SYSTEM THEME' in block.commands,
+    key: ids.join(','),
+    fix: {
+      invert: blocks.flatMap((commands) => lines(commands.INVERT)),
+      css: blocks
+        .map((commands) => commands.CSS ?? '')
+        .filter(Boolean)
+        .join('\n'),
+      ignoreInlineStyle: blocks.flatMap((commands) => lines(commands['IGNORE INLINE STYLE'])),
+      ignoreImageAnalysis: blocks.flatMap((commands) => lines(commands['IGNORE IMAGE ANALYSIS'])),
+      disableStyleSheetsProxy: false,
+      ignoreCSSUrl: blocks.flatMap((commands) => lines(commands['IGNORE CSS URL'])),
+    },
   };
 }
 
 export function getDynamicThemeFix(url: string): DynamicThemeFix {
-  const hostname = new URL(url).hostname.toLowerCase();
-  const blocks = matchingHostBlocks(getDynamicFixesConfig(), hostname, true);
-  return {
-    invert: blocks.flatMap((block) => lines(block.commands.INVERT)),
-    css: blocks.map((block) => block.commands.CSS ?? '').filter(Boolean).join('\n'),
-    ignoreInlineStyle: blocks.flatMap((block) => lines(block.commands['IGNORE INLINE STYLE'])),
-    ignoreImageAnalysis: blocks.flatMap((block) => lines(block.commands['IGNORE IMAGE ANALYSIS'])),
-    disableStyleSheetsProxy: false,
-    ignoreCSSUrl: blocks.flatMap((block) => lines(block.commands['IGNORE CSS URL'])),
-  };
+  return getDynamicThemeFixWithKey(url).fix;
 }
